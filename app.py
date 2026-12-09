@@ -6,8 +6,44 @@ import streamlit as st
 
 # 페이지 설정
 st.set_page_config(
-    page_title="중학 과학 마스터 & 비밀 공간", page_icon="🧪", layout="wide"
+    page_title="고등 통합과학1 마스터 & 비밀 공간", page_icon="🔬", layout="wide"
 )
+
+# 2022 개정 오투 고등 통합과학1 공식 단원 체계
+CURRICULUM_MAP = {
+    "Ⅰ. 과학의 기초": [
+        "Ⅰ. 과학의 기초 - 01 과학의 기본량",
+        "Ⅰ. 과학의 기초 - 02 측정 표준과 정보",
+    ],
+    "Ⅱ. 물질과 규칙성": [
+        "Ⅱ. 물질과 규칙성 - 1. 자연의 구성 원소 - 01 우주의 시작과 원소의 생성",
+        (
+            "Ⅱ. 물질과 규칙성 - 1. 자연의 구성 원소 - 02 지구와 생명체를 구성하는"
+            " 원소의 생성"
+        ),
+        "Ⅱ. 물질과 규칙성 - 2. 물질의 규칙성과 성질 - 01 원소의 주기성",
+        (
+            "Ⅱ. 물질과 규칙성 - 2. 물질의 규칙성과 성질 - 02 화학 결합과 물질의"
+            " 성질"
+        ),
+        (
+            "Ⅱ. 물질과 규칙성 - 2. 물질의 규칙성과 성질 - 03 지각과 생명체 구성"
+            " 물질의 규칙성"
+        ),
+        "Ⅱ. 물질과 규칙성 - 2. 물질의 규칙성과 성질 - 04 물질의 전기적 성질",
+    ],
+    "Ⅲ. 시스템과 상호작용": [
+        (
+            "Ⅲ. 시스템과 상호작용 - 1. 지구시스템 - 01 지구시스템의 구성과"
+            " 상호작용"
+        ),
+        "Ⅲ. 시스템과 상호작용 - 1. 지구시스템 - 02 지권의 변화와 영향",
+        "Ⅲ. 시스템과 상호작용 - 2. 역학 시스템 - 01 중력을 받는 물체의 운동",
+        "Ⅲ. 시스템과 상호작용 - 2. 역학 시스템 - 02 운동과 충돌",
+        "Ⅲ. 시스템과 상호작용 - 3. 생명 시스템 - 01 생명 시스템과 화학 반응",
+        "Ⅲ. 시스템과 상호작용 - 3. 생명 시스템 - 02 생명 시스템에서 정보의 흐름",
+    ],
+}
 
 
 # 데이터 로드 함수
@@ -29,50 +65,79 @@ if "is_authenticated" not in st.session_state:
   st.session_state.is_authenticated = False  # 비밀 공간 잠금 상태
 
 # -------------------------------------------------------------
-# 사이드바: 학년 및 단원 필터
+# 사이드바: 과목 및 대단원 · 소단원 필터
 # -------------------------------------------------------------
-st.sidebar.markdown("### 🎛️ 학습 설정")
+st.sidebar.markdown("### 🎛️ 통합과학1 학습 설정")
 
 if not data:
-  grades = ["1학년"]
+  grades = ["고1 통합과학1"]
 else:
   grades = sorted(list(set(item["grade"] for item in data)))
-selected_grade = st.sidebar.selectbox("📚 학년 선택", grades)
+selected_grade = st.sidebar.selectbox("📚 과목 선택", grades)
 
-if data:
-  unit_list = sorted(
-      list(
-          set(
-              item["unit"]
-              for item in data
-              if item["grade"] == selected_grade
-          )
-      )
-  )
-  unit_options = ["전체 단원 보기"] + unit_list
+# 대단원 선택
+major_units = ["전체 대단원 보기"] + list(CURRICULUM_MAP.keys())
+selected_major = st.sidebar.selectbox("🗂️ 대단원 선택", major_units)
+
+# 선택된 대단원에 맞춘 소단원 목록 생성 (JSON에 추가된 신규 소단원도 자동 포함)
+json_units = sorted(
+    list(
+        set(item["unit"] for item in data if item["grade"] == selected_grade)
+    )
+)
+
+if selected_major == "전체 대단원 보기":
+  base_sub_units = [u for units in CURRICULUM_MAP.values() for u in units]
+  extra_units = [u for u in json_units if u not in base_sub_units]
+  sub_unit_list = base_sub_units + extra_units
 else:
-  unit_options = ["전체 단원 보기"]
-selected_unit = st.sidebar.selectbox("📖 단원 선택", unit_options)
+  base_sub_units = CURRICULUM_MAP[selected_major]
+  extra_units = [
+      u
+      for u in json_units
+      if u.startswith(selected_major) and u not in base_sub_units
+  ]
+  sub_unit_list = base_sub_units + extra_units
+
+sub_unit_options = ["전체 소단원 보기"] + sub_unit_list
+selected_unit = st.sidebar.selectbox("📖 소단원 선택", sub_unit_options)
 
 # 데이터 필터링
 if not data:
   filtered_data = []
 else:
-  if selected_unit == "전체 단원 보기":
-    filtered_data = [item for item in data if item["grade"] == selected_grade]
-  else:
+  grade_data = [item for item in data if item["grade"] == selected_grade]
+  if selected_unit != "전체 소단원 보기":
+    filtered_data = [
+        item for item in grade_data if item["unit"] == selected_unit
+    ]
+  elif selected_major != "전체 대단원 보기":
     filtered_data = [
         item
-        for item in data
-        if item["grade"] == selected_grade and item["unit"] == selected_unit
+        for item in grade_data
+        if item["unit"].startswith(selected_major)
     ]
+  else:
+    filtered_data = grade_data
+
+# 현재 표시용 단원 라벨
+display_scope = (
+    selected_unit
+    if selected_unit != "전체 소단원 보기"
+    else (
+        f"{selected_major} (전체)"
+        if selected_major != "전체 대단원 보기"
+        else "통합과학1 전 범위"
+    )
+)
 
 # -------------------------------------------------------------
 # 메인 화면 홈 대시보드
 # -------------------------------------------------------------
-st.markdown("## 🧪 중학 과학 복습 & 암기 마스터 플랫폼")
+st.markdown("## 🔬 고등 통합과학1 복습 & 암기 마스터 플랫폼")
 st.markdown(
-    "중학교 1~3학년 전 과학 개념과 자잘한 암기, 문제 풀이를 한 번에 정복하세요!"
+    "2022 개정 교육과정 통합과학1(Ⅰ. 과학의 기초 · Ⅱ. 물질과 규칙성 · Ⅲ."
+    " 시스템과 상호작용) 핵심 개념과 문제 풀이를 한 번에 정복하세요!"
 )
 st.divider()
 
@@ -90,7 +155,6 @@ with col_m2:
 with col_m3:
   if st.button("📝 객관식", use_container_width=True):
     st.session_state.current_page = "객관식 문제"
-    # 객관식 창에 들어갈 때 곧바로 랜덤 문제 1개 뽑기
     mcqs = [item for item in filtered_data if item["type"] == "mcq"]
     if mcqs:
       st.session_state.current_mcq = random.choice(mcqs)
@@ -100,7 +164,6 @@ with col_m3:
 with col_m4:
   if st.button("✍️ 서술형", use_container_width=True):
     st.session_state.current_page = "서술형 문제"
-    # 서술형 창에 들어갈 때 곧바로 랜덤 문제 1개 뽑기
     shorts = [item for item in filtered_data if item["type"] == "short"]
     if shorts:
       st.session_state.current_short = random.choice(shorts)
@@ -131,27 +194,34 @@ if st.session_state.current_page != "메인 홈":
 
 if st.session_state.current_page == "메인 홈":
   st.info(
-      "👆 상단의 메뉴 버튼을 클릭하여 원하는 학습 창 또는 비밀 공간으로 바로"
-      " 이동하세요!"
+      "👆 왼쪽 사이드바에서 대단원과 소단원을 선택한 뒤, 상단 메뉴 버튼을"
+      " 클릭하여 학습을 시작하세요!"
   )
 
-  st.markdown("### 📊 현재 학습 정보")
-  st.markdown(f"- **선택 학년:** {selected_grade}")
-  st.markdown(f"- **선택 단원:** {selected_unit}")
-  st.markdown(f"- **등록된 총 데이터 수:** {len(filtered_data)}개")
+  card_cnt = sum(1 for item in filtered_data if item["type"] == "card")
+  mcq_cnt = sum(1 for item in filtered_data if item["type"] == "mcq")
+  short_cnt = sum(1 for item in filtered_data if item["type"] == "short")
+
+  st.markdown("### 📊 현재 학습 범위 요약")
+  st.markdown(f"- **선택 과목:** {selected_grade}")
+  st.markdown(f"- **선택 대단원:** {selected_major}")
+  st.markdown(f"- **선택 소단원:** {selected_unit}")
+  st.markdown(
+      f"- **등록된 학습 데이터:** 총 {len(filtered_data)}개 (핵심 개념"
+      f" {card_cnt}개 · 객관식 {mcq_cnt}문제 · 서술형 {short_cnt}문제)"
+  )
 
 elif st.session_state.current_page == "개념 학습":
-  st.markdown(
-      f"## 📖 [{selected_grade} / {selected_unit}] 꼼꼼 핵심 개념 & 암기 노트"
-  )
+  st.markdown(f"## 📖 [{display_scope}] 꼼꼼 핵심 개념 & 암기 노트")
   st.divider()
 
   concepts = [item for item in filtered_data if item["type"] == "card"]
   if not concepts:
-    st.warning("등록된 개념 데이터가 없습니다.")
+    st.warning("선택한 단원에 등록된 개념 데이터가 없습니다.")
   else:
     for idx, c in enumerate(concepts):
       with st.container():
+        st.caption(f"📂 {c['unit']}")
         st.markdown(f"### 📌 핵심 개념 {idx + 1}: {c['term']}")
         st.success(f"**[개념 및 공식 정리]**\n\n{c['definition']}")
         if "image_description" in c and c["image_description"]:
@@ -161,12 +231,12 @@ elif st.session_state.current_page == "개념 학습":
         st.markdown("---")
 
 elif st.session_state.current_page == "암기 파트":
-  st.markdown(f"## 🎴 [{selected_grade} / {selected_unit}] 암기 플래시카드")
+  st.markdown(f"## 🎴 [{display_scope}] 암기 플래시카드")
   st.divider()
 
   cards = [item for item in filtered_data if item["type"] == "card"]
   if not cards:
-    st.warning("등록된 암기 카드가 없습니다.")
+    st.warning("선택한 단원에 등록된 암기 카드가 없습니다.")
   else:
     if "card_idx" not in st.session_state:
       st.session_state.card_idx = 0
@@ -175,12 +245,14 @@ elif st.session_state.current_page == "암기 파트":
 
     card = cards[st.session_state.card_idx]
     st.markdown(
-        f"**카드 번호:** {st.session_state.card_idx + 1} / {len(cards)}"
+        f"**카드 번호:** {st.session_state.card_idx + 1} / {len(cards)} ·"
+        f" `{card['unit']}`"
     )
 
     with st.container():
       st.markdown(f"### 💡 키워드: {card['term']}")
-      st.warning(f"핵심 내용:")
+      with st.expander("정답 / 핵심 내용 펼쳐보기", expanded=False):
+        st.warning(f"**[핵심 내용]**\n\n{card['definition']}")
       if "image_description" in card and card["image_description"]:
         st.info(f"🖼️ **[그림 도식 설명]**\n\n{card['image_description']}")
       if "image_url" in card and card["image_url"]:
@@ -199,21 +271,22 @@ elif st.session_state.current_page == "암기 파트":
           st.rerun()
 
 elif st.session_state.current_page == "객관식 문제":
-  st.markdown(f"## 📝 [{selected_grade} / {selected_unit}] 랜덤 객관식 퀴즈")
+  st.markdown(f"## 📝 [{display_scope}] 랜덤 객관식 퀴즈")
   st.divider()
 
   mcqs = [item for item in filtered_data if item["type"] == "mcq"]
   if not mcqs:
-    st.warning("등록된 객관식 문제가 없습니다.")
+    st.warning("선택한 단원에 등록된 객관식 문제가 없습니다.")
   else:
-    # 세션에 현재 무작위 문제가 없으면 새로 뽑기
     if (
         "current_mcq" not in st.session_state
         or st.session_state.current_mcq is None
+        or st.session_state.current_mcq not in mcqs
     ):
       st.session_state.current_mcq = random.choice(mcqs)
 
     q = st.session_state.current_mcq
+    st.caption(f"📂 출제 단원: {q['unit']}")
 
     st.markdown(f"### ❓ **{q['question']}**")
     choice = st.radio(
@@ -240,21 +313,22 @@ elif st.session_state.current_page == "객관식 문제":
         st.rerun()
 
 elif st.session_state.current_page == "서술형 문제":
-  st.markdown(f"## ✍️ [{selected_grade} / {selected_unit}] 랜덤 서술형 퀴즈")
+  st.markdown(f"## ✍️ [{display_scope}] 랜덤 서술형 퀴즈")
   st.divider()
 
   shorts = [item for item in filtered_data if item["type"] == "short"]
   if not shorts:
-    st.warning("등록된 서술형 문제가 없습니다.")
+    st.warning("선택한 단원에 등록된 서술형 문제가 없습니다.")
   else:
-    # 세션에 현재 무작위 서술형 문제가 없으면 새로 뽑기
     if (
         "current_short" not in st.session_state
         or st.session_state.current_short is None
+        or st.session_state.current_short not in shorts
     ):
       st.session_state.current_short = random.choice(shorts)
 
     s = st.session_state.current_short
+    st.caption(f"📂 출제 단원: {s['unit']}")
 
     st.markdown(f"### ❓ **{s['question']}**")
     ans = st.text_area("답안을 작성해 보세요:", key="rand_short_textarea")
@@ -274,7 +348,7 @@ elif st.session_state.current_page == "서술형 문제":
         st.rerun()
 
 elif st.session_state.current_page == "실전 테스트":
-  st.markdown(f"## 🏆 [{selected_grade} / {selected_unit}] 실전 모의고사")
+  st.markdown(f"## 🏆 [{display_scope}] 실전 모의고사")
   st.divider()
   st.write("실전 테스트 모드입니다.")
 
