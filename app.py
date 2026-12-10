@@ -1,6 +1,8 @@
+import hashlib
 import json
 import os
 import random
+import re
 from PIL import Image
 import streamlit as st
 
@@ -58,11 +60,85 @@ def load_data():
 
 data = load_data()
 
+# -------------------------------------------------------------
+# 학습 기록(✅ 앎 / 🤔 헷갈림 / ❌ 모름) 저장 · 불러오기
+# -------------------------------------------------------------
+PROGRESS_FILE = "progress.json"
+STATUS_LABELS = {"know": "✅ 앎", "unsure": "🤔 헷갈림", "dont": "❌ 모름"}
+
+
+def item_id(item):
+  """문항마다 고유 ID를 만든다 (문제 문장/키워드가 바뀌지 않는 한 유지됨)."""
+  text = item["type"] + "|" + (item.get("question") or item.get("term", ""))
+  return hashlib.md5(text.encode("utf-8")).hexdigest()[:12]
+
+
+def load_progress():
+  try:
+    with open(PROGRESS_FILE, "r", encoding="utf-8") as f:
+      return json.load(f)
+  except (FileNotFoundError, json.JSONDecodeError):
+    return {}
+
+
+def save_progress():
+  with open(PROGRESS_FILE, "w", encoding="utf-8") as f:
+    json.dump(st.session_state.progress, f, ensure_ascii=False, indent=2)
+
+
+def get_status(item):
+  return st.session_state.progress.get(item_id(item), {}).get("status")
+
+
+def set_status(item, status):
+  rec = st.session_state.progress.setdefault(item_id(item), {})
+  rec["status"] = status
+  rec["count"] = rec.get("count", 0) + 1
+  if status != "know":
+    rec["miss"] = rec.get("miss", 0) + 1
+  save_progress()
+
+
+def status_buttons(item, key_prefix):
+  """풀고 난 뒤 스스로 상태를 기록하는 버튼 3개."""
+  current = get_status(item)
+  st.markdown(
+      "**이 문항, 솔직히 어땠어?**"
+      + (f"  (현재 기록: {STATUS_LABELS[current]})" if current else "")
+  )
+  cols = st.columns(3)
+  for col, (status, label) in zip(cols, STATUS_LABELS.items()):
+    with col:
+      if st.button(
+          label,
+          key=f"{key_prefix}_{status}",
+          use_container_width=True,
+          type="primary" if current == status else "secondary",
+      ):
+        set_status(item, status)
+        st.rerun()
+
+
+def pick_new(pool, current=None):
+  """방금 푼 문제는 피해서 무작위로 하나 고른다."""
+  if not pool:
+    return None
+  candidates = [x for x in pool if x != current] or pool
+  return random.choice(candidates)
+
+
+def strip_number(option):
+  """'3. 전류' → '전류' (보기를 섞기 위해 원래 번호를 떼어낸다)."""
+  return re.sub(r"^\s*\d+\s*[.)]\s*", "", option)
+
+
 # 세션 상태 초기화
 if "current_page" not in st.session_state:
   st.session_state.current_page = "메인 홈"
 if "is_authenticated" not in st.session_state:
   st.session_state.is_authenticated = False  # 비밀 공간 잠금 상태
+if "progress" not in st.session_state:
+  st.session_state.progress = load_progress()
 
 # -------------------------------------------------------------
 # 사이드바: 과목 및 대단원 · 소단원 필터
@@ -102,6 +178,10 @@ else:
 sub_unit_options = ["전체 소단원 보기"] + sub_unit_list
 selected_unit = st.sidebar.selectbox("📖 소단원 선택", sub_unit_options)
 
+# 학습 모드: 전체 / 복습(헷갈림·모름) / 안 푼 것
+STUDY_MODES = ["전체 문항", "🔁 복습 (🤔 헷갈림 + ❌ 모름)", "🆕 아직 안 푼 문항"]
+study_mode = st.sidebar.radio("🎯 출제 범위", STUDY_MODES)
+
 # 데이터 필터링
 if not data:
   filtered_data = []
@@ -120,6 +200,39 @@ else:
   else:
     filtered_data = grade_data
 
+# 출제 범위 필터 (개념 학습 페이지는 항상 전체를 보여줌)
+if study_mode == STUDY_MODES[1]:
+  study_data = [x for x in filtered_data if get_status(x) in ("unsure", "dont")]
+elif study_mode == STUDY_MODES[2]:
+  study_data = [x for x in filtered_data if get_status(x) is None]
+else:
+  study_data = filtered_data
+
+# 사이드바: 학습 기록 백업 / 복원
+st.sidebar.divider()
+st.sidebar.markdown("### 💾 학습 기록")
+st.sidebar.caption(
+    "Streamlit Cloud는 서버가 재시작되면 기록 파일이 지워질 수 있어요. 가끔"
+    " 다운로드해 두고, 지워지면 다시 올려 주세요."
+)
+st.sidebar.download_button(
+    "⬇️ 기록 다운로드",
+    data=json.dumps(st.session_state.progress, ensure_ascii=False, indent=2),
+    file_name="progress.json",
+    mime="application/json",
+    use_container_width=True,
+)
+restore_file = st.sidebar.file_uploader("⬆️ 기록 복원", type=["json"])
+if restore_file is not None and st.sidebar.button(
+    "이 파일로 복원하기", use_container_width=True
+):
+  try:
+    st.session_state.progress = json.load(restore_file)
+    save_progress()
+    st.sidebar.success("복원 완료!")
+  except json.JSONDecodeError:
+    st.sidebar.error("올바른 progress.json 파일이 아니에요.")
+
 # 현재 표시용 단원 라벨
 display_scope = (
     selected_unit
@@ -131,6 +244,15 @@ display_scope = (
     )
 )
 
+
+def empty_message(kind):
+  if study_mode == STUDY_MODES[1]:
+    return f"복습할 {kind}가 없어요. 🤔/❌로 기록한 문항이 여기 모입니다. 🎉"
+  if study_mode == STUDY_MODES[2]:
+    return f"이 범위의 {kind}는 모두 한 번 이상 풀었어요. 👍"
+  return f"선택한 단원에 등록된 {kind}가 없습니다."
+
+
 # -------------------------------------------------------------
 # 메인 화면 홈 대시보드
 # -------------------------------------------------------------
@@ -140,6 +262,19 @@ st.markdown(
     " 시스템과 상호작용) 핵심 개념과 문제 풀이를 한 번에 정복하세요!"
 )
 st.divider()
+
+
+def reset_mcq(item):
+  st.session_state.current_mcq = item
+  st.session_state.mcq_checked = False
+  st.session_state.pop("mcq_order", None)
+  st.session_state.pop("mcq_order_for", None)
+
+
+def reset_short(item):
+  st.session_state.current_short = item
+  st.session_state.short_revealed = False
+
 
 # 메인 네비게이션 버튼 영역
 col_m1, col_m2, col_m3, col_m4, col_m5, col_m6 = st.columns(6)
@@ -151,24 +286,17 @@ with col_m1:
 with col_m2:
   if st.button("🎴 암기 카드", use_container_width=True):
     st.session_state.current_page = "암기 파트"
+    st.session_state.card_idx = 0
     st.rerun()
 with col_m3:
   if st.button("📝 객관식", use_container_width=True):
     st.session_state.current_page = "객관식 문제"
-    mcqs = [item for item in filtered_data if item["type"] == "mcq"]
-    if mcqs:
-      st.session_state.current_mcq = random.choice(mcqs)
-    else:
-      st.session_state.current_mcq = None
+    reset_mcq(pick_new([x for x in study_data if x["type"] == "mcq"]))
     st.rerun()
 with col_m4:
   if st.button("✍️ 서술형", use_container_width=True):
     st.session_state.current_page = "서술형 문제"
-    shorts = [item for item in filtered_data if item["type"] == "short"]
-    if shorts:
-      st.session_state.current_short = random.choice(shorts)
-    else:
-      st.session_state.current_short = None
+    reset_short(pick_new([x for x in study_data if x["type"] == "short"]))
     st.rerun()
 with col_m5:
   if st.button("🏆 실전 테스트", use_container_width=True):
@@ -211,6 +339,21 @@ if st.session_state.current_page == "메인 홈":
       f" {card_cnt}개 · 객관식 {mcq_cnt}문제 · 서술형 {short_cnt}문제)"
   )
 
+  # 학습 진행 현황
+  counts = {"know": 0, "unsure": 0, "dont": 0, None: 0}
+  for item in filtered_data:
+    counts[get_status(item)] += 1
+  total = len(filtered_data) or 1
+  st.markdown("### 🧭 학습 진행 현황")
+  p1, p2, p3, p4 = st.columns(4)
+  p1.metric("✅ 앎", counts["know"])
+  p2.metric("🤔 헷갈림", counts["unsure"])
+  p3.metric("❌ 모름", counts["dont"])
+  p4.metric("🆕 안 푼 문항", counts[None])
+  st.progress(counts["know"] / total, text=f"이 범위 완전 정복률 {counts['know'] * 100 // total}%")
+  if counts["unsure"] + counts["dont"]:
+    st.caption("💡 사이드바 '출제 범위'에서 🔁 복습을 고르면 헷갈림·모름 문항만 다시 나와요.")
+
 elif st.session_state.current_page == "개념 학습":
   st.markdown(f"## 📖 [{display_scope}] 꼼꼼 핵심 개념 & 암기 노트")
   st.divider()
@@ -222,7 +365,8 @@ elif st.session_state.current_page == "개념 학습":
     for idx, c in enumerate(concepts):
       with st.container():
         st.caption(f"📂 {c['unit']}")
-        st.markdown(f"### 📌 핵심 개념 {idx + 1}: {c['term']}")
+        badge = f"  ·  {STATUS_LABELS[get_status(c)]}" if get_status(c) else ""
+        st.markdown(f"### 📌 핵심 개념 {idx + 1}: {c['term']}{badge}")
         st.success(f"**[개념 및 공식 정리]**\n\n{c['definition']}")
         if "image_description" in c and c["image_description"]:
           st.info(f"🖼️ **[시각 자료 및 상세 해설]**\n\n{c['image_description']}")
@@ -234,9 +378,9 @@ elif st.session_state.current_page == "암기 파트":
   st.markdown(f"## 🎴 [{display_scope}] 암기 플래시카드")
   st.divider()
 
-  cards = [item for item in filtered_data if item["type"] == "card"]
+  cards = [item for item in study_data if item["type"] == "card"]
   if not cards:
-    st.warning("선택한 단원에 등록된 암기 카드가 없습니다.")
+    st.warning(empty_message("암기 카드"))
   else:
     if "card_idx" not in st.session_state:
       st.session_state.card_idx = 0
@@ -251,12 +395,15 @@ elif st.session_state.current_page == "암기 파트":
 
     with st.container():
       st.markdown(f"### 💡 키워드: {card['term']}")
+      st.caption("먼저 소리 내서(또는 머릿속으로) 설명해 본 다음에 펼쳐 보세요.")
+      # 그림 설명도 정답 힌트가 되므로 펼치기 안으로 이동
       with st.expander("정답 / 핵심 내용 펼쳐보기", expanded=False):
         st.warning(f"**[핵심 내용]**\n\n{card['definition']}")
-      if "image_description" in card and card["image_description"]:
-        st.info(f"🖼️ **[그림 도식 설명]**\n\n{card['image_description']}")
-      if "image_url" in card and card["image_url"]:
-        st.image(card["image_url"], caption=card["term"])
+        if "image_description" in card and card["image_description"]:
+          st.info(f"🖼️ **[그림 도식 설명]**\n\n{card['image_description']}")
+        if "image_url" in card and card["image_url"]:
+          st.image(card["image_url"], caption=card["term"])
+        status_buttons(card, f"card_{item_id(card)}")
 
     c1, c2 = st.columns(2)
     with c1:
@@ -274,78 +421,121 @@ elif st.session_state.current_page == "객관식 문제":
   st.markdown(f"## 📝 [{display_scope}] 랜덤 객관식 퀴즈")
   st.divider()
 
-  mcqs = [item for item in filtered_data if item["type"] == "mcq"]
-  if not mcqs:
-    st.warning("선택한 단원에 등록된 객관식 문제가 없습니다.")
-  else:
-    if (
-        "current_mcq" not in st.session_state
-        or st.session_state.current_mcq is None
-        or st.session_state.current_mcq not in mcqs
-    ):
-      st.session_state.current_mcq = random.choice(mcqs)
-
+  all_mcqs = [item for item in filtered_data if item["type"] == "mcq"]
+  mcqs = [item for item in study_data if item["type"] == "mcq"]
+  q = st.session_state.get("current_mcq")
+  # 방금 상태를 바꿔서 복습 목록에서 빠진 문제라도, 해설은 계속 보이도록 all_mcqs 기준으로 확인
+  if q is None or q not in all_mcqs:
+    reset_mcq(pick_new(mcqs))
     q = st.session_state.current_mcq
-    st.caption(f"📂 출제 단원: {q['unit']}")
 
+  if q is None:
+    st.warning(empty_message("객관식 문제"))
+  else:
+    # 보기 순서 섞기 (문제마다 한 번만 섞고 유지)
+    if st.session_state.get("mcq_order_for") != item_id(q):
+      order = list(range(len(q["options"])))
+      random.shuffle(order)
+      st.session_state.mcq_order = order
+      st.session_state.mcq_order_for = item_id(q)
+      st.session_state.mcq_checked = False
+    order = st.session_state.mcq_order
+    correct_pos = order.index(q["answer"] - 1)
+
+    status = get_status(q)
+    st.caption(
+        f"📂 출제 단원: {q['unit']}"
+        + (f"  ·  지난 기록: {STATUS_LABELS[status]}" if status else "")
+    )
     st.markdown(f"### ❓ **{q['question']}**")
     choice = st.radio(
         "정답을 선택하세요:",
-        options=range(len(q["options"])),
-        format_func=lambda x: q["options"][x],
-        key="rand_mcq_radio",
+        options=range(len(order)),
+        format_func=lambda i: f"{i + 1}. {strip_number(q['options'][order[i]])}",
+        key=f"mcq_radio_{item_id(q)}",
+        disabled=st.session_state.get("mcq_checked", False),
     )
 
     col_btn1, col_btn2 = st.columns([1, 3])
     with col_btn1:
-      if st.button("정답 확인하기"):
-        if choice + 1 == q["answer"]:
-          st.success(f"정답입니다! 🎉\n\n**해설:** {q['explanation']}")
-        else:
-          st.error(
-              f"틀렸습니다. 정답은 {q['answer']}번 입니다.\n\n**해설:**"
-              f" {q['explanation']}"
-          )
-
-    with col_btn2:
-      if st.button("🔀 다른 무작위 문제 풀기"):
-        st.session_state.current_mcq = random.choice(mcqs)
+      if st.button("정답 확인하기", disabled=st.session_state.get("mcq_checked", False)):
+        st.session_state.mcq_checked = True
+        st.session_state.mcq_correct = choice == correct_pos
+        if not st.session_state.mcq_correct:
+          set_status(q, "dont")  # 틀리면 자동으로 ❌ 기록
         st.rerun()
+    with col_btn2:
+      if st.button("🔀 다음 문제"):
+        reset_mcq(pick_new(mcqs, q))
+        st.rerun()
+
+    if st.session_state.get("mcq_checked"):
+      if st.session_state.mcq_correct:
+        st.success(f"정답입니다! 🎉\n\n**해설:** {q['explanation']}")
+        st.caption("확실히 알고 맞혔으면 ✅, 찍었거나 애매했으면 🤔를 눌러 주세요.")
+      else:
+        st.error(
+            f"틀렸습니다. 정답은 {correct_pos + 1}번입니다.\n\n**해설:**"
+            f" {q['explanation']}"
+        )
+        st.caption("❌로 자동 기록했어요. 복습 모드에서 다시 나옵니다.")
+      status_buttons(q, f"mcq_{item_id(q)}")
 
 elif st.session_state.current_page == "서술형 문제":
   st.markdown(f"## ✍️ [{display_scope}] 랜덤 서술형 퀴즈")
   st.divider()
 
-  shorts = [item for item in filtered_data if item["type"] == "short"]
-  if not shorts:
-    st.warning("선택한 단원에 등록된 서술형 문제가 없습니다.")
-  else:
-    if (
-        "current_short" not in st.session_state
-        or st.session_state.current_short is None
-        or st.session_state.current_short not in shorts
-    ):
-      st.session_state.current_short = random.choice(shorts)
-
+  all_shorts = [item for item in filtered_data if item["type"] == "short"]
+  shorts = [item for item in study_data if item["type"] == "short"]
+  s = st.session_state.get("current_short")
+  if s is None or s not in all_shorts:
+    reset_short(pick_new(shorts))
     s = st.session_state.current_short
-    st.caption(f"📂 출제 단원: {s['unit']}")
 
+  if s is None:
+    st.warning(empty_message("서술형 문제"))
+  else:
+    status = get_status(s)
+    st.caption(
+        f"📂 출제 단원: {s['unit']}"
+        + (f"  ·  지난 기록: {STATUS_LABELS[status]}" if status else "")
+    )
     st.markdown(f"### ❓ **{s['question']}**")
-    ans = st.text_area("답안을 작성해 보세요:", key="rand_short_textarea")
+    ans = st.text_area("답안을 작성해 보세요:", key=f"short_text_{item_id(s)}")
 
     col_s1, col_s2 = st.columns([1, 3])
     with col_s1:
       if st.button("모범 답안 확인하기"):
         if ans.strip():
-          st.info(f"✨ **모범 답안:** {s['answer']}")
-          st.markdown(f"💡 **채점 기준 및 해설:** {s['explanation']}")
+          st.session_state.short_revealed = True
+          st.rerun()
         else:
           st.warning("답안을 먼저 입력해 주세요!")
-
     with col_s2:
-      if st.button("🔀 다른 무작위 문제 풀기"):
-        st.session_state.current_short = random.choice(shorts)
+      if st.button("🔀 다음 문제"):
+        reset_short(pick_new(shorts, s))
         st.rerun()
+
+    if st.session_state.get("short_revealed"):
+      st.info(f"✨ **모범 답안:** {s['answer']}")
+      st.markdown(f"💡 **채점 기준 및 해설:** {s['explanation']}")
+
+      keywords = s.get("keywords", [])
+      if keywords:
+        st.markdown("#### ☑️ 셀프 채점: 내 답안에 이 내용이 들어갔나?")
+        st.caption("단어가 똑같지 않아도 뜻이 같으면 체크하세요. 시험에선 핵심어가 빠지면 감점이에요.")
+        hit = 0
+        for i, kw in enumerate(keywords):
+          if st.checkbox(kw, key=f"kw_{item_id(s)}_{i}"):
+            hit += 1
+        st.markdown(f"**{hit} / {len(keywords)}** 포함")
+        if hit == len(keywords):
+          st.success("핵심 내용을 모두 썼어요! ✅를 눌러 기록하세요.")
+        elif hit == 0:
+          st.error("핵심 내용이 빠졌어요. ❌로 기록하고 모범 답안을 한 번 따라 써 보세요.")
+        else:
+          st.warning("일부 빠졌어요. 🤔로 기록해 두면 복습 때 다시 나와요.")
+      status_buttons(s, f"short_{item_id(s)}")
 
 elif st.session_state.current_page == "실전 테스트":
   st.markdown(f"## 🏆 [{display_scope}] 실전 모의고사")
