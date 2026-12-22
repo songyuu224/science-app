@@ -633,7 +633,8 @@ elif st.session_state.current_page == "Magna":
       image = Image.open(file_path)
       current_rotation = st.session_state[rot_key]
       if current_rotation != 0:
-        image = image.rotate(current_rotation, expand=True)
+        # PIL은 양수 각도를 반시계 방향으로 돌리므로 부호를 뒤집는다
+        image = image.rotate(-current_rotation, expand=True)
 
       if zoom_percent != 100:
         w, h = image.size
@@ -651,10 +652,21 @@ elif st.session_state.current_page == "Magna":
 
     st.markdown("---")
     st.markdown("### 📝 비밀 메모장")
-    st.text_area(
+    MEMO_FILE = "secret_memo.txt"
+    if "secret_memo" not in st.session_state:
+      try:
+        with open(MEMO_FILE, "r", encoding="utf-8") as f:
+          st.session_state.secret_memo = f.read()
+      except FileNotFoundError:
+        st.session_state.secret_memo = ""
+
+    memo = st.text_area(
         "여기에 자유롭게 내용을 적어보세요.",
+        key="secret_memo",
         height=200,
         placeholder="내용을 입력하세요...",
     )
-    if st.button("임시 저장"):
-      st.info("메모가 입력되었습니다.")
+    if st.button("💾 메모 저장"):
+      with open(MEMO_FILE, "w", encoding="utf-8") as f:
+        f.write(memo)
+      st.success("메모가 저장되었습니다!")
