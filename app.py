@@ -3,6 +3,7 @@ import json
 import os
 import random
 import re
+import time
 from PIL import Image
 import streamlit as st
 
@@ -130,6 +131,14 @@ def pick_new(pool, current=None):
 def strip_number(option):
   """'3. 전류' → '전류' (보기를 섞기 위해 원래 번호를 떼어낸다)."""
   return re.sub(r"^\s*\d+\s*[.)]\s*", "", option)
+
+
+def show_question(prefix, question):
+  """첫 줄은 제목으로, ㄱ·ㄴ·ㄷ 보기가 있으면 그 아래에 한 줄씩 보여준다."""
+  title, _, statements = question.partition("\n")
+  st.markdown(f"{prefix} **{title}**")
+  if statements:
+    st.markdown(statements.replace("\n", "  \n"))
 
 
 # 세션 상태 초기화
@@ -274,6 +283,38 @@ def reset_mcq(item):
 def reset_short(item):
   st.session_state.current_short = item
   st.session_state.short_revealed = False
+
+
+def start_exam(items, scope):
+  """문제와 보기 순서를 한 번만 섞어 새 시험을 시작한다."""
+  items = random.sample(items, len(items))
+  st.session_state.exam_no = st.session_state.get("exam_no", 0) + 1
+  st.session_state.exam = {
+      "items": items,
+      "orders": [
+          random.sample(range(len(q["options"])), len(q["options"]))
+          for q in items
+      ],
+      "answers": [None] * len(items),
+      "scope": scope,
+      "started": time.time(),
+      "elapsed": None,
+      "confirm": False,
+  }
+
+
+def submit_exam(exam):
+  """시험을 끝내고, 틀렸거나 안 푼 문항을 ❌로 기록한다."""
+  exam["elapsed"] = int(time.time() - exam["started"])
+  for i, q in enumerate(exam["items"]):
+    if not exam_correct(exam, i):
+      set_status(q, "dont")
+
+
+def exam_correct(exam, i):
+  return exam["answers"][i] == exam["orders"][i].index(
+      exam["items"][i]["answer"] - 1
+  )
 
 
 # 메인 네비게이션 버튼 영역
@@ -447,7 +488,7 @@ elif st.session_state.current_page == "객관식 문제":
         f"📂 출제 단원: {q['unit']}"
         + (f"  ·  지난 기록: {STATUS_LABELS[status]}" if status else "")
     )
-    st.markdown(f"### ❓ **{q['question']}**")
+    show_question("### ❓", q["question"])
     choice = st.radio(
         "정답을 선택하세요:",
         options=range(len(order)),
@@ -538,9 +579,134 @@ elif st.session_state.current_page == "서술형 문제":
       status_buttons(s, f"short_{item_id(s)}")
 
 elif st.session_state.current_page == "실전 테스트":
-  st.markdown(f"## 🏆 [{display_scope}] 실전 모의고사")
+  exam = st.session_state.get("exam")
+  st.markdown(f"## 🏆 [{exam['scope'] if exam else display_scope}] 실전 모의고사")
   st.divider()
-  st.write("실전 테스트 모드입니다.")
+
+  if exam is None:
+    # 1) 시험 설정
+    pool = [item for item in study_data if item["type"] == "mcq"]
+    if not pool:
+      st.warning(empty_message("객관식 문제"))
+    else:
+      st.write(
+          "사이드바에서 고른 범위의 객관식 문제를 한꺼번에 풀고, 제출하면"
+          " 점수와 해설을 보여줘요."
+      )
+      counts = [n for n in (5, 10, 20, 30) if n < len(pool)] + [len(pool)]
+      n_questions = st.radio(
+          "문항 수를 선택하세요:",
+          counts,
+          format_func=lambda n: (
+              f"전체 ({n}문항)" if n == len(pool) else f"{n}문항"
+          ),
+          horizontal=True,
+      )
+      if st.button("🚀 시험 시작", type="primary"):
+        start_exam(random.sample(pool, n_questions), display_scope)
+        st.rerun()
+
+  elif exam["elapsed"] is None:
+    # 2) 시험 풀기
+    total = len(exam["items"])
+    for i, q in enumerate(exam["items"]):
+      order = exam["orders"][i]
+      show_question(f"#### {i + 1}.", q["question"])
+      # 다른 메뉴에 다녀와도 고른 답이 남도록 exam에 따로 보관한다
+      radio_key = f"exam_{st.session_state.exam_no}_{i}"
+      if radio_key not in st.session_state:
+        st.session_state[radio_key] = exam["answers"][i]
+      exam["answers"][i] = st.radio(
+          f"{i + 1}번 답",
+          options=range(len(order)),
+          format_func=lambda j, q=q, order=order: (
+              f"{j + 1}. {strip_number(q['options'][order[j]])}"
+          ),
+          key=radio_key,
+          label_visibility="collapsed",
+      )
+      st.markdown("---")
+
+    blank = [str(i + 1) for i, a in enumerate(exam["answers"]) if a is None]
+    st.progress(
+        (total - len(blank)) / total,
+        text=f"{total}문항 중 {total - len(blank)}문항 풀었어요",
+    )
+    col_e1, col_e2 = st.columns([1, 3])
+    with col_e1:
+      if st.button("📮 제출하기", type="primary"):
+        if blank:
+          exam["confirm"] = True
+        else:
+          submit_exam(exam)
+          st.rerun()
+    with col_e2:
+      if st.button("시험 그만두기"):
+        st.session_state.exam = None
+        st.rerun()
+    if exam["confirm"] and blank:
+      st.warning(
+          f"아직 안 푼 문항이 있어요: {', '.join(blank)}번. 그대로 제출하면"
+          " 틀린 것으로 채점돼요."
+      )
+      if st.button("그래도 제출하기"):
+        submit_exam(exam)
+        st.rerun()
+
+  else:
+    # 3) 결과
+    total = len(exam["items"])
+    results = [exam_correct(exam, i) for i in range(total)]
+    correct = sum(results)
+    r1, r2, r3 = st.columns(3)
+    r1.metric("💯 점수", f"{round(correct * 100 / total)}점")
+    r2.metric("⭕ 맞힌 문항", f"{correct} / {total}")
+    r3.metric("⏱️ 걸린 시간", f"{exam['elapsed'] // 60}분 {exam['elapsed'] % 60}초")
+    if correct == total:
+      st.success("만점이에요! 🎉")
+    else:
+      st.caption("틀린 문항은 ❌로 자동 기록했어요. 복습 모드에서 다시 나옵니다.")
+
+    col_r1, col_r2 = st.columns([1, 3])
+    with col_r1:
+      if st.button("🔄 새 시험 보기", type="primary"):
+        st.session_state.exam = None
+        st.rerun()
+    with col_r2:
+      wrong_items = [q for q, ok in zip(exam["items"], results) if not ok]
+      if wrong_items and st.button("❌ 틀린 문제만 다시 풀기"):
+        start_exam(wrong_items, exam["scope"])
+        st.rerun()
+
+    st.markdown("### 📊 단원별 결과")
+    by_unit = {}
+    for q, ok in zip(exam["items"], results):
+      unit_result = by_unit.setdefault(q["unit"], [0, 0])
+      unit_result[0] += ok
+      unit_result[1] += 1
+    for unit, (unit_ok, unit_total) in sorted(by_unit.items()):
+      st.markdown(f"- {unit}: **{unit_ok} / {unit_total}**")
+
+    st.markdown("### 📝 문항별 해설")
+    for i, q in enumerate(exam["items"]):
+      order = exam["orders"][i]
+      answer = exam["answers"][i]
+      mark = "⭕" if results[i] else "❌"
+      title, _, statements = q["question"].partition("\n")
+      with st.expander(f"{mark} {i + 1}. {title}", expanded=not results[i]):
+        st.caption(f"📂 {q['unit']}")
+        if statements:
+          st.markdown(statements.replace("\n", "  \n"))
+        if not results[i]:
+          mine = (
+              "안 풂"
+              if answer is None
+              else strip_number(q["options"][order[answer]])
+          )
+          st.markdown(f"**내 답:** {mine}")
+        st.markdown(f"**정답:** {strip_number(q['options'][q['answer'] - 1])}")
+        st.markdown(f"**해설:** {q['explanation']}")
+        status_buttons(q, f"exam_{item_id(q)}")
 
 # 🔒 비밀 개인 공간 페이지
 elif st.session_state.current_page == "Magna":
